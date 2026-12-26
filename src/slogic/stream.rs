@@ -55,6 +55,30 @@ pub struct CaptureStats {
     pub measured_rate: Option<f64>,
 }
 
+/// Where Linux exposes the cap on memory held by in-flight usbfs transfers.
+const USBFS_LIMIT: &str = "/sys/module/usbcore/parameters/usbfs_memory_mb";
+
+/// Explains a failed ring submission. On Linux, running out of memory here
+/// almost never means the machine is short of RAM: usbfs caps the buffers of
+/// all in-flight transfers (16 MB by default), far below the ring that fast
+/// captures need.
+fn explain_submit(e: rawusb::Error, ring_bytes: usize) -> rawusb::Error {
+    if e.kind() != rawusb::ErrorKind::NoMem {
+        return e;
+    }
+    let limit = std::fs::read_to_string(USBFS_LIMIT).ok().and_then(|s| s.trim().parse::<u64>().ok());
+    match limit {
+        // 0 means unlimited: the kernel really could not allocate.
+        Some(mb) if mb > 0 => e.context(format!(
+            "the kernel limits USB transfer buffers to {mb} MB in total, but this capture queues {} MiB; \
+             raise the limit with `echo 0 | sudo tee {USBFS_LIMIT}` (0 = unlimited, lasts until reboot) \
+             or boot with usbcore.usbfs_memory_mb=0, or capture at a lower rate; submit urb",
+            ring_bytes.div_ceil(1 << 20)
+        )),
+        _ => e,
+    }
+}
+
 struct Completion {
     status: TransferStatus,
     data: Vec<u8>,
@@ -194,7 +218,7 @@ impl Capture {
             if let Err(e) = t.submit() {
                 self.shared.in_flight.fetch_sub(1, Ordering::SeqCst);
                 self.halt_ring();
-                return Err(e.into());
+                return Err(explain_submit(e, self.transfers.len() * self.xfer_size).into());
             }
         }
         self.verify = verify.then(|| Verify {

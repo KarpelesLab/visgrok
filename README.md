@@ -33,6 +33,15 @@ cargo build --release
 cargo run --release --example selftest -- 16 100000000 5
 ```
 
+On Linux, the kernel caps the memory of in-flight USB transfers at 16 MB by
+default, which fast captures exceed (visgrok queues up to 256 MiB). If a
+capture fails with "insufficient memory", raise the cap (0 = unlimited):
+
+```sh
+echo 0 | sudo tee /sys/module/usbcore/parameters/usbfs_memory_mb   # until reboot
+# permanent: boot with usbcore.usbfs_memory_mb=0
+```
+
 Convert between formats (`.vgk`, `.sr` — stored or deflated, read from
 sigrok/PulseView too — `.vcd`, raw `.bin`) without re-analysis:
 
